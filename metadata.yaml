@@ -1,0 +1,28 @@
+name: astrbot_plugin_sing
+display_name: 点歌唱歌
+short_desc: 点一首歌，机器人换成自己的声音唱一段副歌发给你
+desc: >-
+  点一首歌，机器人换上自己的音色唱一段副歌发到聊天里。
+
+  发 /点歌 晴天 或者 /点歌 周杰伦 晴天，插件会去网上找这首歌，截一段（默认副歌位置），
+  再做一次人声分离，把主唱换成 RVC 音色，最后跟伴奏混回去，生成 mp3 发出来。
+  同一首歌第二次点直接用缓存，秒回。
+
+  唱歌本身由配套的 sing-service 完成（搜索 + 下载 + 分离 + 换声 + 混音），
+  它跑在有显卡的机器上，通过 HTTP 调用；插件这边只负责收命令和发语音。
+  默认音色会读 TTS-RVC 插件的配置，装了那套就能直接联动，没装就用 xilian。
+
+  常用命令：/点歌 <歌名>、/点歌列表、/唱歌配置、/唱歌帮助（别名 /sing、/singlist、/singinfo、/singhelp）。
+  默认只有管理员能用，可以按用户或群开白名单，并且有每分钟点歌次数限制。
+version: 1.0.0
+author: 大肥鱼
+repo: https://github.com/2121687933/astrbot_plugin_sing
+support_platforms:
+  - aiocqhttp
+  - qq_official
+astrbot_version: ">=4.16,<5"
+tags:
+  - 语音
+  - 音乐
+  - 工具
+social_link: ""
