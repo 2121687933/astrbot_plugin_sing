@@ -1,0 +1,62 @@
+{
+  "enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "启用点歌唱歌"
+  },
+  "service_url": {
+    "type": "string",
+    "default": "",
+    "description": "唱歌服务地址。留空用默认的 http://172.17.0.1:9881；如果服务就在同一台机器上，填 http://127.0.0.1:9881"
+  },
+  "voice": {
+    "type": "string",
+    "default": "",
+    "description": "RVC 音色 id。留空会自动读 TTS-RVC 插件里配的音色，再没有就用 xilian"
+  },
+  "pitch": {
+    "type": "float",
+    "default": 0,
+    "description": "变调（半音）。原曲是男声、想用女声唱，可以试 +12；反过来试 -12"
+  },
+  "clip_seconds": {
+    "type": "float",
+    "default": 40,
+    "description": "每首唱多长（秒），范围 5-180"
+  },
+  "clip_ratio": {
+    "type": "float",
+    "default": 0.3,
+    "description": "从整首歌的哪个位置开始唱：0 是开头，0.3 大概是副歌，0.5 是中间"
+  },
+  "timeout": {
+    "type": "float",
+    "default": 900,
+    "description": "等唱歌服务的最长时间（秒），生成一首一般要一两分钟"
+  },
+  "admin_only": {
+    "type": "bool",
+    "default": true,
+    "description": "只允许管理员点歌。关掉以后所有人都能点"
+  },
+  "allowed_users": {
+    "type": "list",
+    "default": [],
+    "description": "额外允许点歌的用户 ID"
+  },
+  "allowed_groups": {
+    "type": "list",
+    "default": [],
+    "description": "额外允许点歌的群号"
+  },
+  "rate_limit_per_min": {
+    "type": "int",
+    "default": 3,
+    "description": "每分钟最多点几首，0 表示不限"
+  },
+  "keep_records": {
+    "type": "int",
+    "default": 100,
+    "description": "本地最多保留多少首唱过的歌，超出的自动删掉"
+  }
+}
