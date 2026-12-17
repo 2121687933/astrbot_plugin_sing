@@ -8,7 +8,7 @@
     唱一首 晴天 0:30-1:10     从 30 秒唱到 70 秒
     唱一首 晴天 1:20          从 1 分 20 秒开始唱一段
     唱一首 晴天 45秒          从 45 秒开始唱一段
-    唱一首 晴天 副歌 / 高潮     从副歌位开始（默认 30% 的位置）
+    唱一首 晴天 副歌 / 高潮     自动找副歌段来唱（长度跟着副歌走）
     唱一首 晴天 开头           从头唱
     唱一首 晴天 结尾           唱最后一段
 """
@@ -37,8 +37,10 @@ _KEYWORD_TAIL = re.compile(r"[\s,，]*(?P<kw>副歌|高潮|chorus|开头|前奏|
 _MMSS = re.compile(r"^(\d{1,2}):(\d{2})$")
 _NUM_UNIT = re.compile(r"^(\d+(?:\.\d+)?)\s*(?:秒|s)$", re.I)
 
+# 副歌：交给服务端按音频能量找高潮段落，唱多长由副歌长度决定
+_CHORUS_ALIASES = {"副歌", "高潮", "chorus"}
 # 结尾：服务端会把起点夹到「总时长 - 片段长度」，ratio 取 0.95 就能唱到最后
-_RATIO_ALIASES = {"副歌": DEFAULT_RATIO, "高潮": DEFAULT_RATIO, "chorus": DEFAULT_RATIO, "结尾": 0.95, "最后": 0.95}
+_RATIO_ALIASES = {"结尾": 0.95, "最后": 0.95}
 _ZERO_ALIASES = {"开头", "前奏", "从头"}
 
 
@@ -102,7 +104,7 @@ def parse_request(text: str) -> tuple[str, dict] | None:
         return None
 
     clean = body.strip()
-    opts: dict = {"start": None, "seconds": None, "ratio": None}
+    opts: dict = {"start": None, "seconds": None, "ratio": None, "chorus": None}
 
     m = _RANGE_TAIL.search(clean)
     if m:
@@ -124,7 +126,9 @@ def parse_request(text: str) -> tuple[str, dict] | None:
             m = _KEYWORD_TAIL.search(clean)
             if m:
                 kw = m.group("kw").lower()
-                if kw in _RATIO_ALIASES:
+                if kw in _CHORUS_ALIASES:
+                    opts["chorus"] = True
+                elif kw in _RATIO_ALIASES:
                     opts["ratio"] = _RATIO_ALIASES[kw]
                 elif kw in _ZERO_ALIASES:
                     opts["start"] = 0.0
