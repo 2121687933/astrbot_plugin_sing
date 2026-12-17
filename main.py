@@ -19,6 +19,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 
 from .singkit import SingClient, SingError, SingStore
+from .singkit.segment import DEFAULT_RATIO, DEFAULT_SECONDS, is_intent, parse_request
 
 try:
     from astrbot.core.utils.astrbot_path import get_astrbot_data_path
@@ -37,15 +38,18 @@ DEFAULT_VOICE = "xilian"
 MAX_NAME_LEN = 60
 
 HELP_TEXT = (
-    "想听我唱歌就这样发：\n"
-    "/点歌 <歌名>\n"
-    "比如 /点歌 晴天    或者  /点歌 周杰伦 晴天\n\n"
-    "我会先去网上找这首歌，截一段副歌，换成自己的声音唱出来。\n"
+    "想听我唱歌，直接说就行：\n"
+    "唱一首晴天    或者    唱一首 周杰伦 晴天\n\n"
+    "想指定片段也可以，把时间写在歌名后面：\n"
+    "唱一首 晴天 0:30-1:10   —— 从 30 秒唱到 1 分 10 秒\n"
+    "唱一首 晴天 1:20        —— 从 1 分 20 秒开始唱一段\n"
+    "唱一首 晴天 开头 / 副歌 / 结尾\n\n"
+    "我会先去网上找这首歌，截一段，换成自己的声音唱出来。\n"
     "第一次唱一首歌要等一两分钟，我会先说一句「我去练一下」，\n"
     "唱好了直接把语音发过来。同一首歌再点就快了。\n\n"
-    "/点歌列表 —— 我最近唱过的\n"
-    "/唱歌配置 —— 看看唱歌服务通不通\n"
-    "/唱歌帮助 —— 就是这段话"
+    "点歌列表 —— 我最近唱过的\n"
+    "唱歌配置 —— 看看唱歌服务通不通\n"
+    "唱歌帮助 —— 就是这段话"
 )
 
 
@@ -86,11 +90,22 @@ def _record(path: Path):
         return Comp.Record(file=str(path))
 
 
+class SingIntentFilter(filter.CustomFilter):
+    """让「唱一首XXX」「/点歌 XXX」这类说法都能触发点歌。
+
+    用自定义过滤器而不是 CommandFilter，是因为 CommandFilter 要求指令和参数之间
+    必须有空格，「唱一首晴天」这种连着写的说法会匹配不到。
+    """
+
+    def filter(self, event, cfg) -> bool:  # noqa: A002
+        return is_intent(getattr(event, "message_str", "") or "")
+
+
 @register(
     PLUGIN_NAME,
     "大肥鱼",
     "点一首歌，让机器人换上自己的音色唱一段发给你",
-    "1.0.0",
+    "1.1.0",
 )
 class SingPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
@@ -221,7 +236,7 @@ class SingPlugin(Star):
 
     # ------------------------------------------------------------------ 命令
 
-    @filter.command("点歌", alias={"sing", "唱歌"})
+    @filter.custom_filter(SingIntentFilter)
     async def cmd_sing(self, event: AstrMessageEvent):
         async for result in self._impl_sing(event):
             yield result
@@ -242,19 +257,42 @@ class SingPlugin(Star):
 
     # ------------------------------------------------------------------ 实现
 
+    @staticmethod
+    def _fmt_time(seconds: float) -> str:
+        minutes, secs = divmod(max(0, int(seconds)), 60)
+        return f"{minutes}:{secs:02d}"
+
+    def _segment_label(self, start: float | None, seconds: float, ratio: float) -> str:
+        if start is not None:
+            return f"从 {self._fmt_time(start)} 开始，唱 {int(seconds)} 秒"
+        if ratio <= 0:
+            return f"从头唱 {int(seconds)} 秒"
+        return f"唱 {int(seconds)} 秒（默认片段）"
+
     async def _impl_sing(self, event: AstrMessageEvent):
+        try:
+            event.should_call_llm(False)
+        except Exception:
+            pass
         blocked = self._guard(event)
         if blocked:
             yield event.plain_result(blocked)
             return
 
-        name = self._args(getattr(event, "message_str", "") or "")
-        if not name:
-            yield event.plain_result("用 /点歌 <歌名> 点歌，比如 /点歌 晴天")
+        parsed = parse_request(getattr(event, "message_str", "") or "")
+        if parsed is None:
+            yield event.plain_result("想听我唱歌就说：唱一首晴天")
             return
+        name, opts = parsed
         if len(name) > MAX_NAME_LEN:
             yield event.plain_result("歌名太长了，写短一点")
             return
+
+        start = opts.get("start")
+        seconds = float(opts.get("seconds") or self._cfg("clip_seconds", DEFAULT_SECONDS) or DEFAULT_SECONDS)
+        ratio = opts.get("ratio")
+        if ratio is None:
+            ratio = float(self._cfg("clip_ratio", DEFAULT_RATIO) or 0.0)
 
         try:
             found = await self.client.search(name, limit=5)
@@ -274,27 +312,47 @@ class SingPlugin(Star):
         title = str(picked.get("name") or name)
         artist = str(picked.get("artist") or "")
         umo = self._umo(event)
-        asyncio.create_task(self._sing_job(event, umo, name, title, artist))
+        try:
+            event.should_call_llm(False)
+        except Exception:
+            pass
+        asyncio.create_task(
+            self._sing_job(event, umo, name, title, artist, start=start, seconds=seconds, ratio=ratio)
+        )
 
         yield event.plain_result(
             f"找到《{title}》" + (f" —— {artist}" if artist else "") + "\n"
+            f"{self._segment_label(start, seconds, ratio)}\n"
             "我去练一下，唱好了直接发过来（第一次要一两分钟）"
         )
 
-    async def _sing_job(self, event: AstrMessageEvent, umo: str, name: str, title: str, artist: str) -> None:
-        seconds = float(self._cfg("clip_seconds", 40.0) or 40.0)
-        ratio = float(self._cfg("clip_ratio", 0.3) or 0.0)
+    async def _sing_job(
+        self,
+        event: AstrMessageEvent,
+        umo: str,
+        name: str,
+        title: str,
+        artist: str,
+        *,
+        start: float | None = None,
+        seconds: float | None = None,
+        ratio: float | None = None,
+    ) -> None:
+        seconds = float(seconds if seconds is not None else (self._cfg("clip_seconds", DEFAULT_SECONDS) or DEFAULT_SECONDS))
+        ratio = float(ratio if ratio is not None else (self._cfg("clip_ratio", DEFAULT_RATIO) or 0.0))
         pitch = float(self._cfg("pitch", 0.0) or 0.0)
         voice = self._voice()
         try:
             async with self._job_lock:
-                audio, filename = await self.client.sing(
-                    name,
-                    seconds=seconds,
-                    ratio=ratio,
-                    pitch=pitch,
-                    voice=voice,
-                )
+                kwargs: dict[str, Any] = {
+                    "seconds": seconds,
+                    "ratio": ratio,
+                    "pitch": pitch,
+                    "voice": voice,
+                }
+                if start is not None:
+                    kwargs["start"] = start
+                audio, filename = await self.client.sing(name, **kwargs)
                 stamp = time.strftime("%Y%m%d-%H%M%S")
                 safe = re.sub(r'[\\/:*?"<>|\s]+', "_", title)[:40] or "song"
                 target = self.store.audio_dir / f"{stamp}-{safe}.mp3"
@@ -316,6 +374,8 @@ class SingPlugin(Star):
             return
 
         caption = f"《{title}》" + (f" —— {artist}" if artist else "")
+        if start is not None:
+            caption += f"（{self._fmt_time(start)} 起）"
         try:
             await self._send(umo, event, _chain([_record(target), Comp.Plain(caption)]))
         except Exception as exc:  # noqa: BLE001
@@ -329,7 +389,7 @@ class SingPlugin(Star):
             return
         records = self.store.recent(10, self._umo(event))
         if not records:
-            yield event.plain_result("我还没唱过歌，发 /点歌 晴天 试试")
+            yield event.plain_result("我还没唱过歌，说「唱一首晴天」试试")
             return
         lines = ["我最近唱过的："]
         for record in records:
@@ -345,7 +405,8 @@ class SingPlugin(Star):
         lines = [
             f"唱歌服务：{self.client.base}",
             f"音色：{self._voice()}",
-            f"每首时长：{self._cfg('clip_seconds', 40.0)} 秒（从 {self._cfg('clip_ratio', 0.3)} 的位置开始）",
+            f"默认片段：{self._cfg('clip_seconds', 40.0)} 秒（从 {self._cfg('clip_ratio', 0.3)} 的位置开始）",
+            "指定片段：唱一首 晴天 0:30-1:10 / 1:20 / 开头 / 副歌 / 结尾",
             f"变调：{self._cfg('pitch', 0)} 半音",
             f"唱过的歌：{len(self.store.records)} 首",
         ]
