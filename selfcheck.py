@@ -155,6 +155,7 @@ def t_parse_basic() -> None:
     name, opts = parsed
     assert name == "晴天", parsed
     assert opts["start"] is None and opts["seconds"] is None and opts["ratio"] is None, opts
+    assert not opts.get("chorus"), opts
 
 
 def t_parse_no_space() -> None:
@@ -183,7 +184,9 @@ def t_parse_start() -> None:
 
 def t_parse_keywords() -> None:
     parsed = parse_request("唱一首 晴天 副歌")
-    assert parsed is not None and parsed[1]["ratio"] == 0.3, parsed
+    assert parsed is not None and parsed[1].get("chorus") is True, parsed
+    parsed = parse_request("唱一首 晴天 高潮")
+    assert parsed is not None and parsed[1].get("chorus") is True, parsed
     parsed = parse_request("唱一首 晴天 开头")
     assert parsed is not None and parsed[1]["start"] == 0.0, parsed
     parsed = parse_request("唱一首 晴天 结尾")
