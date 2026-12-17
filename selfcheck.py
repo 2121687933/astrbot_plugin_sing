@@ -193,8 +193,27 @@ def t_parse_keywords() -> None:
     assert parsed is not None and parsed[1]["ratio"] == 0.95, parsed
 
 
+def t_parse_full() -> None:
+    for text in (
+        "唱一首 晴天 整首",
+        "唱整首晴天",
+        "唱整首 晴天",
+        "点歌 晴天 完整版",
+        "唱一首 晴天 一整首",
+        "唱一首 晴天 全曲",
+        "唱一首 晴天 整首歌",
+    ):
+        parsed = parse_request(text)
+        assert parsed is not None, text
+        assert parsed[0] == "晴天", (text, parsed)
+        assert parsed[1].get("full") is True, (text, parsed)
+    parsed = parse_request("唱一首 晴天 0:30-1:10")
+    assert parsed is not None and not parsed[1].get("full"), parsed
+
+
 def t_is_intent() -> None:
     assert is_intent("唱一首晴天")
+    assert is_intent("唱整首晴天")
     assert is_intent("点歌")
     assert is_intent("/点歌 晴天")
     assert not is_intent("今天天气不错")
@@ -227,6 +246,7 @@ def main() -> int:
     check("解析时间区间片段", t_parse_range)
     check("解析起点时间", t_parse_start)
     check("解析副歌/开头/结尾", t_parse_keywords)
+    check("解析整首模式", t_parse_full)
     check("唱歌意图判定", t_is_intent)
 
     print(f"\n结果：{passed} 通过，{failed} 失败")
