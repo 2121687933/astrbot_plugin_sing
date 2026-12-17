@@ -29,6 +29,11 @@
     "default": 120,
     "description": "自动副歌最长唱多少秒（10-180）。副歌多长就唱多长，超过这个值才截到上限"
   },
+  "allow_full_song": {
+    "type": "bool",
+    "default": true,
+    "description": "允许唱整首：说「唱一首 晴天 整首」或「唱整首晴天」时从歌头唱到歌尾（服务端最长 10 分钟，耗时更长）"
+  },
   "clip_seconds": {
     "type": "float",
     "default": 40,
