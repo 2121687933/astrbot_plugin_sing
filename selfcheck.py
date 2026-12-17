@@ -16,6 +16,7 @@ if hasattr(sys.stdout, "reconfigure"):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from singkit.client import DEFAULT_BASE, SingError, SingClient, explain_status, normalize_base
+from singkit.segment import is_intent, parse_request
 from singkit.store import SingStore
 
 passed = 0
@@ -148,6 +149,60 @@ def t_sing_error_is_exception() -> None:
         assert str(exc) == "boom"
 
 
+def t_parse_basic() -> None:
+    parsed = parse_request("唱一首 晴天")
+    assert parsed is not None
+    name, opts = parsed
+    assert name == "晴天", parsed
+    assert opts["start"] is None and opts["seconds"] is None and opts["ratio"] is None, opts
+
+
+def t_parse_no_space() -> None:
+    parsed = parse_request("唱一首晴天")
+    assert parsed is not None and parsed[0] == "晴天", parsed
+    parsed = parse_request("/唱一首 周杰伦 晴天")
+    assert parsed is not None and parsed[0] == "周杰伦 晴天", parsed
+
+
+def t_parse_range() -> None:
+    parsed = parse_request("唱一首 晴天 0:30-1:10")
+    assert parsed is not None
+    name, opts = parsed
+    assert name == "晴天", parsed
+    assert opts["start"] == 30.0 and opts["seconds"] == 40.0, opts
+
+
+def t_parse_start() -> None:
+    parsed = parse_request("唱一首 晴天 1:20")
+    assert parsed is not None
+    name, opts = parsed
+    assert name == "晴天" and opts["start"] == 80.0, parsed
+    parsed = parse_request("唱一首 晴天 45秒")
+    assert parsed is not None and parsed[1]["start"] == 45.0, parsed
+
+
+def t_parse_keywords() -> None:
+    parsed = parse_request("唱一首 晴天 副歌")
+    assert parsed is not None and parsed[1]["ratio"] == 0.3, parsed
+    parsed = parse_request("唱一首 晴天 开头")
+    assert parsed is not None and parsed[1]["start"] == 0.0, parsed
+    parsed = parse_request("唱一首 晴天 结尾")
+    assert parsed is not None and parsed[1]["ratio"] == 0.95, parsed
+
+
+def t_is_intent() -> None:
+    assert is_intent("唱一首晴天")
+    assert is_intent("点歌")
+    assert is_intent("/点歌 晴天")
+    assert not is_intent("今天天气不错")
+    assert not is_intent("")
+    # 管理指令不能被当成歌名
+    assert not is_intent("点歌列表")
+    assert not is_intent("唱歌配置")
+    assert not is_intent("唱歌帮助")
+    assert parse_request("点歌列表") is None
+
+
 def main() -> int:
     check("normalize_base 空值用默认地址", t_normalize_default)
     check("normalize_base 去掉尾斜杠", t_normalize_slash)
@@ -164,6 +219,12 @@ def main() -> int:
     check("SingStore 超量裁剪并删文件", t_store_trim)
     check("SingStore 统计总大小", t_store_total_size)
     check("SingError 是异常", t_sing_error_is_exception)
+    check("解析基础唱歌请求", t_parse_basic)
+    check("解析无空格/斜杠写法", t_parse_no_space)
+    check("解析时间区间片段", t_parse_range)
+    check("解析起点时间", t_parse_start)
+    check("解析副歌/开头/结尾", t_parse_keywords)
+    check("唱歌意图判定", t_is_intent)
 
     print(f"\n结果：{passed} 通过，{failed} 失败")
     return 0 if failed == 0 else 1
