@@ -224,7 +224,15 @@ class FakeClient:
         self.calls.append(("sing", name, kwargs))
         if self.fail:
             raise main_mod.SingError("没唱成")
-        return b"a" * 9000, "晴天.mp3"
+        if kwargs.get("chorus"):
+            info = {"start": 95.2, "seconds": 57.3, "mode": "chorus"}
+        else:
+            info = {
+                "start": kwargs.get("start") if kwargs.get("start") is not None else 0.0,
+                "seconds": float(kwargs.get("seconds") or 40.0),
+                "mode": "fixed",
+            }
+        return b"a" * 9000, "晴天.mp3", info
 
     async def health(self):
         return {"ok": True, "service": "sing-service"}
@@ -250,7 +258,7 @@ def t_register() -> None:
     args = REGISTERED[0]
     assert args[0] == "astrbot_plugin_sing", args
     assert args[1] == "大肥鱼", args
-    assert args[3] == "1.1.0", args
+    assert args[3] == "1.3.0", args
 
 
 def t_commands() -> None:
@@ -367,6 +375,50 @@ async def t_sing_ok() -> None:
     assert Path(record.file).exists(), record.file
 
 
+async def t_sing_auto_chorus() -> None:
+    client = FakeClient()
+    plugin = make_plugin(client=client)
+    event = main_mod.AstrMessageEvent("唱一首 晴天", admin=True)
+    results = [r async for r in plugin._impl_sing(event)]
+    text = results[0][1]
+    assert "副歌" in text and "120 秒" in text, text
+    await asyncio.sleep(0.05)
+    sing_calls = [c for c in client.calls if c[0] == "sing"]
+    assert sing_calls, client.calls
+    kwargs = sing_calls[-1][2]
+    assert kwargs.get("chorus") is True, kwargs
+    assert kwargs.get("max_seconds") == 120.0, kwargs
+    for _ in range(50):
+        if event.sent:
+            break
+        await asyncio.sleep(0.02)
+    caption = "".join(getattr(c, "text", "") for c in event.sent[-1].chain)
+    assert "副歌" in caption and "57 秒" in caption and "1:35" in caption, caption
+
+
+async def t_sing_chorus_keyword() -> None:
+    client = FakeClient()
+    plugin = make_plugin(client=client)
+    event = main_mod.AstrMessageEvent("唱一首 晴天 副歌", admin=True)
+    results = [r async for r in plugin._impl_sing(event)]
+    assert "副歌" in results[0][1], results
+    await asyncio.sleep(0.05)
+    sing_calls = [c for c in client.calls if c[0] == "sing"]
+    assert sing_calls and sing_calls[-1][2].get("chorus") is True, sing_calls
+
+
+async def t_sing_auto_chorus_off() -> None:
+    client = FakeClient()
+    plugin = make_plugin({"auto_chorus": False}, client=client)
+    event = main_mod.AstrMessageEvent("唱一首 晴天", admin=True)
+    results = [r async for r in plugin._impl_sing(event)]
+    text = results[0][1]
+    assert "40 秒" in text and "副歌" not in text, text
+    await asyncio.sleep(0.05)
+    sing_calls = [c for c in client.calls if c[0] == "sing"]
+    assert sing_calls and not sing_calls[-1][2].get("chorus"), sing_calls
+
+
 async def t_sing_search_fail() -> None:
     plugin = make_plugin(client=FakeClient(fail=True))
     event = main_mod.AstrMessageEvent("/点歌 晴天", admin=True)
@@ -433,6 +485,9 @@ def main() -> int:
     check("点歌走通并发出语音", t_sing_ok)
     check("唱一首晴天（无空格）能触发", t_sing_no_space)
     check("指定片段参数能解析并传给服务", t_sing_segment)
+    check("默认自动按副歌长度唱", t_sing_auto_chorus)
+    check("说副歌时按副歌模式", t_sing_chorus_keyword)
+    check("关掉自动副歌后走固定片段", t_sing_auto_chorus_off)
     check("搜不到时提示", t_sing_search_fail)
     check("生成失败时发文字", t_job_fail)
     check("列表为空时提示", t_list_empty)
