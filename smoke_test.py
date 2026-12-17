@@ -26,6 +26,7 @@ TMP = Path(tempfile.mkdtemp(prefix="sing-smoke-"))
 DATA_ROOT = TMP / "data"
 REGISTERED: list[tuple] = []
 COMMANDS: list[tuple[str, set, object]] = []
+CUSTOM_FILTERS: list[tuple[object, object]] = []
 
 
 def _module(name: str, **attrs):
@@ -57,6 +58,10 @@ def _build_stubs() -> None:
     api.logger = _Logger()
 
     class _Filter:
+        class CustomFilter:
+            def filter(self, event, cfg):
+                return False
+
         def command(self, name, alias=None, **kwargs):
             names = {name} | set(alias or [])
 
@@ -64,6 +69,15 @@ def _build_stubs() -> None:
                 if not (inspect.isasyncgenfunction(func) or inspect.iscoroutinefunction(func)):
                     raise TypeError(f"命令 {name} 的 handler 必须是 async 函数")
                 COMMANDS.append((name, names, func))
+                return func
+
+            return decorator
+
+        def custom_filter(self, filter_cls):
+            def decorator(func):
+                if not (inspect.isasyncgenfunction(func) or inspect.iscoroutinefunction(func)):
+                    raise TypeError(f"{filter_cls} 的 handler 必须是 async 函数")
+                CUSTOM_FILTERS.append((filter_cls, func))
                 return func
 
             return decorator
@@ -90,6 +104,7 @@ def _build_stubs() -> None:
             self.sent: list = []
             self.result = None
             self.platform_name = "aiocqhttp"
+            self.llm_requested = True
 
         def get_sender_id(self):
             return self._sender
@@ -102,6 +117,9 @@ def _build_stubs() -> None:
 
         def get_platform_name(self):
             return self.platform_name
+
+        def should_call_llm(self, value: bool):
+            self.llm_requested = bool(value)
 
         def plain_result(self, text: str):
             return ("plain", text)
@@ -232,16 +250,23 @@ def t_register() -> None:
     args = REGISTERED[0]
     assert args[0] == "astrbot_plugin_sing", args
     assert args[1] == "大肥鱼", args
-    assert args[3] == "1.0.0", args
+    assert args[3] == "1.1.0", args
 
 
 def t_commands() -> None:
     names = {name for name, _, _ in COMMANDS}
-    assert names == {"点歌", "点歌列表", "唱歌配置", "唱歌帮助"}, names
+    assert names == {"点歌列表", "唱歌配置", "唱歌帮助"}, names
+    assert CUSTOM_FILTERS, "唱歌意图过滤器没有注册"
+    filter_cls, _ = CUSTOM_FILTERS[0]
+    flt = filter_cls()
+    assert flt.filter(main_mod.AstrMessageEvent("唱一首晴天"), {}) is True
+    assert flt.filter(main_mod.AstrMessageEvent("/唱一首 晴天 0:30-1:10"), {}) is True
+    assert flt.filter(main_mod.AstrMessageEvent("/点歌 晴天"), {}) is True
+    assert flt.filter(main_mod.AstrMessageEvent("今天天气不错"), {}) is False
     merged: set[str] = set()
     for _, alias_set, _ in COMMANDS:
         merged |= alias_set
-    for expected in ("点歌", "sing", "唱歌", "点歌列表", "singlist", "唱歌配置", "singinfo", "唱歌帮助", "singhelp"):
+    for expected in ("点歌列表", "singlist", "唱歌配置", "singinfo", "唱歌帮助", "singhelp"):
         assert expected in merged, f"少注册了 {expected}"
 
 
@@ -287,9 +312,33 @@ def t_rate_limit() -> None:
 
 async def t_sing_no_name() -> None:
     plugin = make_plugin(client=FakeClient())
-    event = main_mod.AstrMessageEvent("/点歌", admin=True)
+    event = main_mod.AstrMessageEvent("点歌", admin=True)
     results = [r async for r in plugin._impl_sing(event)]
-    assert results and "用 /点歌" in results[0][1], results
+    assert results and "唱一首" in results[0][1], results
+
+
+async def t_sing_segment() -> None:
+    client = FakeClient()
+    plugin = make_plugin(client=client)
+    event = main_mod.AstrMessageEvent("唱一首 晴天 0:30-1:10", admin=True)
+    results = [r async for r in plugin._impl_sing(event)]
+    text = results[0][1]
+    assert "0:30" in text and "40 秒" in text, text
+    assert ("search", "晴天") in client.calls, client.calls
+    await asyncio.sleep(0.05)
+    sing_calls = [c for c in client.calls if c[0] == "sing"]
+    assert sing_calls and sing_calls[-1][2].get("start") == 30.0, sing_calls
+    assert sing_calls[-1][2].get("seconds") == 40.0, sing_calls
+
+
+async def t_sing_no_space() -> None:
+    client = FakeClient()
+    plugin = make_plugin(client=client)
+    event = main_mod.AstrMessageEvent("唱一首晴天", admin=True)
+    results = [r async for r in plugin._impl_sing(event)]
+    text = results[0][1]
+    assert "晴天" in text and "练一下" in text, text
+    assert ("search", "晴天") in client.calls, client.calls
 
 
 async def t_sing_ok() -> None:
@@ -367,13 +416,13 @@ async def t_help() -> None:
     event = main_mod.AstrMessageEvent("/唱歌帮助", admin=True)
     results = [r async for r in plugin.cmd_help(event)]
     text = results[0][1]
-    assert "/点歌" in text and "点歌列表" in text, text
+    assert "唱一首" in text and "点歌列表" in text and "0:30-1:10" in text, text
 
 
 def main() -> int:
     check("能导入 main 模块", t_import)
     check("register 参数正确", t_register)
-    check("命令都注册上了（含别名）", t_commands)
+    check("命令与唱歌意图过滤器都注册上了", t_commands)
     check("参数解析", t_args)
     check("数据目录落在 plugin_data 下", t_data_dir)
     check("非管理员被拦", t_guard_non_admin)
@@ -382,6 +431,8 @@ def main() -> int:
     check("限流生效", t_rate_limit)
     check("没写歌名给用法", t_sing_no_name)
     check("点歌走通并发出语音", t_sing_ok)
+    check("唱一首晴天（无空格）能触发", t_sing_no_space)
+    check("指定片段参数能解析并传给服务", t_sing_segment)
     check("搜不到时提示", t_sing_search_fail)
     check("生成失败时发文字", t_job_fail)
     check("列表为空时提示", t_list_empty)
