@@ -114,13 +114,15 @@ class SingClient:
         start: float | None = None,
         chorus: bool = False,
         max_seconds: float | None = None,
+        full: bool = False,
     ) -> tuple[bytes, str, dict[str, Any]]:
         """请求唱一首，回 (mp3 字节, 文件名, 片段信息)。
 
         start 是歌曲里的绝对起点（秒）；给了它就不看 ratio。
         chorus=True 时让服务端自动找副歌（高潮）那段，长度跟着副歌走，
         上限由 max_seconds 决定（默认用服务端配置）。
-        片段信息里带实际起点 / 秒数 / 模式（固定片段或副歌）。
+        full=True 时从歌头唱到歌尾（服务端限制最长 10 分钟）。
+        片段信息里带实际起点 / 秒数 / 模式（固定片段、副歌或整首）。
         """
         import aiohttp
 
@@ -131,12 +133,15 @@ class SingClient:
             "ratio": f"{float(ratio):g}",
             "pitch": f"{float(pitch):g}",
         }
-        if start is not None:
-            params["start"] = f"{max(0.0, float(start)):g}"
-        if chorus:
-            params["chorus"] = "true"
-            if max_seconds is not None:
-                params["max_seconds"] = f"{max(10.0, float(max_seconds)):g}"
+        if full:
+            params["full"] = "true"
+        else:
+            if start is not None:
+                params["start"] = f"{max(0.0, float(start)):g}"
+            if chorus:
+                params["chorus"] = "true"
+                if max_seconds is not None:
+                    params["max_seconds"] = f"{max(10.0, float(max_seconds)):g}"
         if voice:
             params["voice"] = voice
         if refresh:
