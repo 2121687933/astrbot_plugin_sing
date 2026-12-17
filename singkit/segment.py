@@ -11,6 +11,7 @@
     唱一首 晴天 副歌 / 高潮     自动找副歌段来唱（长度跟着副歌走）
     唱一首 晴天 开头           从头唱
     唱一首 晴天 结尾           唱最后一段
+    唱一首 晴天 整首           唱完整首歌（也可以写「唱整首晴天」）
 """
 
 from __future__ import annotations
@@ -20,11 +21,16 @@ import re
 DEFAULT_SECONDS = 40.0
 DEFAULT_RATIO = 0.3
 
-# 指令前缀；「唱一首晴天」没有空格也要认
+_FULL_WORD = r"(?:一整首|整首(?:歌)?|完整版?|全曲|整曲|full)"
+_FULL_PREFIX = re.compile(rf"^{_FULL_WORD}\s*[：:，,]?\s*(?P<rest>.+)$", re.I)
+_FULL_ALIASES = {"一整首", "整首", "整首歌", "完整", "完整版", "全曲", "整曲", "full"}
+
+# 指令前缀；「唱一首晴天」「唱整首晴天」没有空格也要认
 _INTENT_PATTERNS = (
     re.compile(r"^(?:/)?\s*唱一首\s*[：:，,]?\s*(.+)$", re.I),
     re.compile(r"^(?:/)?\s*点歌\s*[：:，,]?\s*(.+)$", re.I),
     re.compile(r"^(?:/)?\s*唱歌\s*[：:，,]?\s*(.+)$", re.I),
+    re.compile(rf"^(?:/)?\s*唱\s*(?={_FULL_WORD})(.+)$", re.I),
     re.compile(r"^(?:/)?\s*唱\s+(.+)$", re.I),
     re.compile(r"^(?:/)?\s*sing\s+(.+)$", re.I),
 )
@@ -32,7 +38,10 @@ _INTENT_PATTERNS = (
 _TIME = r"(?:\d{1,2}:\d{2}|\d+(?:\.\d+)?\s*(?:秒|s))"
 _RANGE_TAIL = re.compile(rf"\s*(?P<a>{_TIME})\s*[-~到至]\s*(?P<b>{_TIME})\s*$", re.I)
 _SINGLE_TAIL = re.compile(rf"\s*(?P<a>{_TIME})\s*$", re.I)
-_KEYWORD_TAIL = re.compile(r"[\s,，]*(?P<kw>副歌|高潮|chorus|开头|前奏|从头|结尾|最后)[\s!！。.~]*$", re.I)
+_KEYWORD_TAIL = re.compile(
+    rf"[\s,，]*(?P<kw>副歌|高潮|chorus|开头|前奏|从头|结尾|最后|{_FULL_WORD})[\s!！。.~]*$",
+    re.I,
+)
 
 _MMSS = re.compile(r"^(\d{1,2}):(\d{2})$")
 _NUM_UNIT = re.compile(r"^(\d+(?:\.\d+)?)\s*(?:秒|s)$", re.I)
@@ -104,7 +113,12 @@ def parse_request(text: str) -> tuple[str, dict] | None:
         return None
 
     clean = body.strip()
-    opts: dict = {"start": None, "seconds": None, "ratio": None, "chorus": None}
+    opts: dict = {"start": None, "seconds": None, "ratio": None, "chorus": None, "full": None}
+
+    m_full = _FULL_PREFIX.match(clean)
+    if m_full:
+        opts["full"] = True
+        clean = m_full.group("rest").strip(" ,，")
 
     m = _RANGE_TAIL.search(clean)
     if m:
@@ -128,6 +142,8 @@ def parse_request(text: str) -> tuple[str, dict] | None:
                 kw = m.group("kw").lower()
                 if kw in _CHORUS_ALIASES:
                     opts["chorus"] = True
+                elif kw in _FULL_ALIASES:
+                    opts["full"] = True
                 elif kw in _RATIO_ALIASES:
                     opts["ratio"] = _RATIO_ALIASES[kw]
                 elif kw in _ZERO_ALIASES:
