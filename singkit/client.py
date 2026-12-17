@@ -111,8 +111,12 @@ class SingClient:
         pitch: float = 0.0,
         voice: str = "",
         refresh: bool = False,
+        start: float | None = None,
     ) -> tuple[bytes, str]:
-        """请求唱一首，回 (mp3 字节, 文件名)。"""
+        """请求唱一首，回 (mp3 字节, 文件名)。
+
+        start 是歌曲里的绝对起点（秒）；给了它就不看 ratio。
+        """
         import aiohttp
 
         session = await self._sess()
@@ -122,6 +126,8 @@ class SingClient:
             "ratio": f"{float(ratio):g}",
             "pitch": f"{float(pitch):g}",
         }
+        if start is not None:
+            params["start"] = f"{max(0.0, float(start)):g}"
         if voice:
             params["voice"] = voice
         if refresh:
