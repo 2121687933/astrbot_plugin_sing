@@ -45,7 +45,8 @@ HELP_TEXT = (
     "不是固定 40 秒了。想自己指定片段就把时间写在歌名后面：\n"
     "唱一首 晴天 0:30-1:10   —— 从 30 秒唱到 1 分 10 秒\n"
     "唱一首 晴天 1:20        —— 从 1 分 20 秒开始唱一段\n"
-    "唱一首 晴天 开头 / 副歌 / 结尾\n\n"
+    "唱一首 晴天 开头 / 副歌 / 结尾\n"
+    "唱一首 晴天 整首        —— 从头唱到尾（也可以直接说 唱整首晴天，最长 10 分钟）\n\n"
     "我会先去网上找这首歌，截一段，换成自己的声音唱出来。\n"
     "第一次唱一首歌要等一两分钟，我会先说一句「我去练一下」，\n"
     "唱好了直接把语音发过来。同一首歌再点就快了。\n\n"
@@ -107,7 +108,7 @@ class SingIntentFilter(filter.CustomFilter):
     PLUGIN_NAME,
     "大肥鱼",
     "点一首歌，让机器人换上自己的音色唱一段发给你",
-    "1.3.0",
+    "1.4.0",
 )
 class SingPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
@@ -264,7 +265,9 @@ class SingPlugin(Star):
         minutes, secs = divmod(max(0, int(seconds)), 60)
         return f"{minutes}:{secs:02d}"
 
-    def _segment_label(self, start: float | None, seconds: float, ratio: float, chorus: bool = False, max_seconds: float = DEFAULT_CHORUS_MAX) -> str:
+    def _segment_label(self, start: float | None, seconds: float, ratio: float, chorus: bool = False, max_seconds: float = DEFAULT_CHORUS_MAX, full: bool = False) -> str:
+        if full:
+            return "唱整首歌（原曲多长就唱多长，最长 10 分钟，会慢一点）"
         if chorus:
             return f"自动找副歌（高潮）那段来唱，最长 {int(max_seconds)} 秒"
         if start is not None:
@@ -298,8 +301,13 @@ class SingPlugin(Star):
         max_seconds = float(self._cfg("chorus_max_seconds", DEFAULT_CHORUS_MAX) or DEFAULT_CHORUS_MAX)
         # 说了「副歌/高潮」就按副歌；什么都没指定且开了自动副歌，也按副歌
         explicit_segment = start is not None or seconds_opt is not None or ratio_opt is not None
-        chorus = bool(opts.get("chorus")) or (
-            not explicit_segment and bool(self._cfg("auto_chorus", True))
+        full = bool(opts.get("full")) and not explicit_segment
+        if full and not bool(self._cfg("allow_full_song", True)):
+            yield event.plain_result("整首模式关掉了，想唱整首的话让主人把 allow_full_song 打开")
+            return
+        chorus = False if full else (
+            bool(opts.get("chorus"))
+            or (not explicit_segment and bool(self._cfg("auto_chorus", True)))
         )
         seconds = float(seconds_opt or self._cfg("clip_seconds", DEFAULT_SECONDS) or DEFAULT_SECONDS)
         ratio = ratio_opt
@@ -332,13 +340,13 @@ class SingPlugin(Star):
             self._sing_job(
                 event, umo, name, title, artist,
                 start=start, seconds=seconds, ratio=ratio,
-                chorus=chorus, max_seconds=max_seconds,
+                chorus=chorus, max_seconds=max_seconds, full=full,
             )
         )
 
         yield event.plain_result(
             f"找到《{title}》" + (f" —— {artist}" if artist else "") + "\n"
-            f"{self._segment_label(start, seconds, ratio, chorus=chorus, max_seconds=max_seconds)}\n"
+            f"{self._segment_label(start, seconds, ratio, chorus=chorus, max_seconds=max_seconds, full=full)}\n"
             "我去练一下，唱好了直接发过来（第一次要一两分钟）"
         )
 
@@ -355,6 +363,7 @@ class SingPlugin(Star):
         ratio: float | None = None,
         chorus: bool = False,
         max_seconds: float | None = None,
+        full: bool = False,
     ) -> None:
         seconds = float(seconds if seconds is not None else (self._cfg("clip_seconds", DEFAULT_SECONDS) or DEFAULT_SECONDS))
         ratio = float(ratio if ratio is not None else (self._cfg("clip_ratio", DEFAULT_RATIO) or 0.0))
@@ -369,11 +378,14 @@ class SingPlugin(Star):
                     "pitch": pitch,
                     "voice": voice,
                 }
-                if start is not None:
-                    kwargs["start"] = start
-                if chorus:
-                    kwargs["chorus"] = True
-                    kwargs["max_seconds"] = float(max_seconds if max_seconds is not None else DEFAULT_CHORUS_MAX)
+                if full:
+                    kwargs["full"] = True
+                else:
+                    if start is not None:
+                        kwargs["start"] = start
+                    if chorus:
+                        kwargs["chorus"] = True
+                        kwargs["max_seconds"] = float(max_seconds if max_seconds is not None else DEFAULT_CHORUS_MAX)
                 result = await self.client.sing(name, **kwargs)
                 if len(result) == 3:
                     audio, filename, info = result
@@ -384,7 +396,7 @@ class SingPlugin(Star):
                 clip_start = info.get("start")
                 if clip_start is None:
                     clip_start = start
-                mode = str(info.get("mode") or ("chorus" if chorus else "fixed"))
+                mode = str(info.get("mode") or ("full" if full else ("chorus" if chorus else "fixed")))
                 stamp = time.strftime("%Y%m%d-%H%M%S")
                 safe = re.sub(r'[\\/:*?"<>|\s]+', "_", title)[:40] or "song"
                 target = self.store.audio_dir / f"{stamp}-{safe}.mp3"
@@ -406,7 +418,9 @@ class SingPlugin(Star):
             return
 
         caption = f"《{title}》" + (f" —— {artist}" if artist else "")
-        if mode == "chorus" and clip_start is not None:
+        if mode == "full":
+            caption += f"（整首，共 {self._fmt_time(effective_seconds)}）"
+        elif mode == "chorus" and clip_start is not None:
             caption += f"（副歌 {self._fmt_time(float(clip_start))} 起，唱了 {int(effective_seconds)} 秒）"
         elif clip_start is not None:
             caption += f"（{self._fmt_time(float(clip_start))} 起）"
@@ -449,6 +463,7 @@ class SingPlugin(Star):
             f"音色：{self._voice()}",
             segment_line,
             "指定片段：唱一首 晴天 0:30-1:10 / 1:20 / 开头 / 副歌 / 结尾",
+            "唱整首：唱一首 晴天 整首（也可以 唱整首晴天，最长 10 分钟）",
             f"变调：{self._cfg('pitch', 0)} 半音",
             f"唱过的歌：{len(self.store.records)} 首",
         ]
